@@ -45,7 +45,7 @@ Credential verification has two channels. Both finish before anything is written
 | Channel | Builds | Evidence | `trust` value |
 | --- | --- | --- | --- |
 | Channel 1: verified whitelist | The fixed builds below | The library layout and SHA-256 hashes match the recorded build | `verified` |
-| Channel 2: evergreen `3.4.x` | Other `3.4.x` builds | The library structure matches and an existing account `ak` authenticates | `evergreen` → `cryptographically_verified` / `cached` |
+| Channel 2: evergreen `3.4.x` | Other `3.4.x` builds | The library structure matches and an independent account `ak` authenticates; empty catalogs may write provisionally | `evergreen` → `cryptographically_verified` / `cached`, or `empty_catalog_provisional` on a cold start |
 
 ### Verified builds
 
@@ -65,18 +65,18 @@ macOS native sync requires a standard install at `/Applications/Trae CN.app` or 
 
 ### The three checks on channel 2
 
-1. Check the library structure. In a dual-library layout, the two libraries must agree on the encoding parameters. A Windows harness-only layout requires a recognizable key block and a unique AAD instruction sequence in `harness.dll`. On macOS, a harness-only build must have exactly one matching set of parameters between the two markers in `libharness.dylib`.
-2. Authenticate an existing `ak` from the account catalog. One successful decryption verifies the build's encoding parameters.
-3. After creating a model, read the catalog back and check that the stored `ak` decrypts to the local bridge token.
+1. Check the library structure. In a dual-library layout, the two libraries must agree on the encoding parameters. A Windows harness-only layout requires a recognizable key block and a unique AAD instruction sequence in `harness.dll`. On macOS, a harness-only scan enumerates every matching 94-character candidate between the two markers in `libharness.dylib`. It accepts a unique candidate, or the unique candidate that ends at the trailing marker. It fails on any other ambiguity, including a repeated copy of the same candidate.
+2. Authenticate an existing independent `ak` from the account catalog. One successful decryption verifies the build's encoding parameters. Only entries not managed by this plugin, or the original `ak` saved before adoption, count as independent evidence.
+3. After creating a model, read the catalog back and check that the stored `ak` decrypts to the local bridge token. A dual-library build records its fingerprints after this readback. A single-library build does not use its own write readback as proof; it is recorded only after an independent `ak` verifies.
 
 ### Cold start and circuit breaker
 
 | Situation | Behavior |
 | --- | --- |
-| The account has `ak` values, none decrypt | Throws `trae_credential_key_unverified`; no model is written |
-| A dual-library build has an empty catalog and allows provisional writes | Writes provisionally as `empty_catalog_provisional` and records the build after the first model reads back |
-| An unverified harness-only build has no existing `ak`, or a dual-library build disallows provisional writes | Throws `trae_credential_empty_catalog_unverified` before writing models |
-| An evergreen build passes verification | Saves its build fingerprints in `~/.config/magpie-trae/verified-builds.json` |
+| The account has independent `ak` values, none decrypt | Throws `trae_credential_key_unverified`; no model is written |
+| The account catalog is empty and provisional writes are allowed | Writes provisionally as `empty_catalog_provisional`. A dual-library build is recorded after the first model reads back. A single-library build stays provisional and is not written to `verified-builds.json`. |
+| The account catalog is empty and provisional writes are disabled | Throws `trae_credential_empty_catalog_unverified` before writing models |
+| An independent `ak` verifies the build | Saves its build fingerprints in `~/.config/magpie-trae/verified-builds.json` |
 
 Each cache entry contains `version`, `platform`, `harness`, `legacy`, and `verifiedAt`. The `harness` and `legacy` fields hold their respective library hashes. For a harness-only layout, `legacy` is `null`. A cache hit requires the same version, platform, and library fingerprints.
 
@@ -165,7 +165,7 @@ Plugin options live in Magpie's plugin configuration; environment variables belo
 | --- | --- | --- | --- |
 | `port` | option | `3498` | Bridge port; listens on `127.0.0.1` only |
 | `strictBuildGuard` | option | `false` | Accept only whitelisted builds, disabling the evergreen `3.4.x` channel |
-| `allowUnverifiedEmptyCatalog` | option | `true` | Allow provisional writes to an empty catalog for evergreen dual-library builds |
+| `allowUnverifiedEmptyCatalog` | option | `true` | Allow evergreen builds to write provisionally to an empty catalog |
 | `updateCheck` | option | `true` | Enable the notify-only version check |
 | `TRAE_APP` | env | — | Resources directory containing `product.json` for a non-standard install |
 | `MAGPIE_TRAE_PORT` | env | `3498` | Port the `magpie-trae` CLI queries on `/health` |
@@ -225,7 +225,7 @@ The state directory is `0700` and files are `0600`.
 | `trae_credential_build_unsupported` | Library layout or hashes differ from the verified build | Check the Trae installation and reinstall if needed |
 | `trae_credential_layout_unsupported` | A required library is missing or the layout is unsupported | Check the installation or use manual setup |
 | `trae_credential_key_unverified` | The account has `ak` values, none decrypt with the local key | No model is written. Upgrade the plugin and retry |
-| `trae_credential_empty_catalog_unverified` | The catalog has no `ak` to verify and the build cannot write provisionally | Create a custom model in Trae first |
+| `trae_credential_empty_catalog_unverified` | The account catalog is empty and provisional writes are disabled | Allow provisional writes, or create a custom model in Trae first |
 | `trae_credential_profile_unknown` | Credential structure is missing or ambiguous, or cross-library checks failed | Check the installation and upgrade the plugin |
 | `trae_credential_self_check_failed` | An encoded value does not decode back | Upgrade the plugin and report the logs |
 | `model_edited_in_trae` | An entry was edited by hand in Trae | The plugin keeps it and stops overwriting |

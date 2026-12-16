@@ -26,7 +26,7 @@ const DARWIN_LEGACY_MARKER = Buffer.from('ciphertext too short');
 // its 94 bytes anchor the search; the harness copy only has to occur once
 // inside this window past the marker.
 const DARWIN_HARNESS_WINDOW = 4096;
-const DARWIN_HARNESS_ONLY_MATERIAL = /[0-9a-f]{64}[0-9]{10}[0-9a-f]{20}/g;
+const DARWIN_HARNESS_ONLY_MATERIAL = /^[0-9a-f]{64}[0-9]{10}[0-9a-f]{20}$/;
 const VERIFIED_BUILDS = {
   '3.4.18': {
     harness: '11b4c76ac34c31a93a5bf4992444e4c406cfd293dcefd89a73d11801841dcb48',
@@ -142,11 +142,15 @@ function inspectDarwinHarness(file, marker, material) {
  * 94-character credential run between the two panic markers. Trae CN 3.4.32
  * no longer ships the legacy macOS dylib, but its harness still carries the
  * complete run; matching both markers keeps nearby string tables from being
- * mistaken for the credential material.
+ * mistaken for the credential material. Trae CN 3.4.36 places a hex digit
+ * before the run, so every overlapping candidate is considered. A unique
+ * candidate is accepted, or the unique candidate ending at the trailing
+ * marker. Other ambiguity, including a repeated copy of the same candidate,
+ * fails closed.
  */
 function inspectDarwinHarnessOnly(file) {
   const fd = fs.openSync(file, 'r'), hash = createHash('sha256');
-  const chunk = Buffer.alloc(1024 * 1024), hits = new Map();
+  const chunk = Buffer.alloc(1024 * 1024), hits = new Map(), anchored = new Set();
   const keep = DARWIN_HARNESS_ONLY_MARKER.length + DARWIN_HARNESS_WINDOW + 128;
   let tail = Buffer.alloc(0), seen = 0;
   try {
@@ -162,18 +166,25 @@ function inspectDarwinHarnessOnly(file) {
         const end = window.indexOf(DARWIN_HARNESS_ONLY_MARKER, start);
         if (end < 0 || end - start > DARWIN_HARNESS_WINDOW) continue;
         const region = window.toString('latin1', start, end);
-        const pattern = new RegExp(DARWIN_HARNESS_ONLY_MATERIAL.source, DARWIN_HARNESS_ONLY_MATERIAL.flags);
-        for (const match of region.matchAll(pattern)) {
-          const absolute = windowStart + start + match.index;
-          if (absolute + match[0].length > seen) continue;
-          hits.set(absolute, match[0]);
+        for (let offset = 0; offset + 94 <= region.length; offset++) {
+          const candidate = region.slice(offset, offset + 94);
+          if (!DARWIN_HARNESS_ONLY_MATERIAL.test(candidate)) continue;
+          const absolute = windowStart + start + offset;
+          hits.set(absolute, candidate);
+          if (absolute + 94 === windowStart + end) anchored.add(absolute);
         }
       }
       tail = Buffer.from(window.subarray(-keep));
     }
   } finally { fs.closeSync(fd); }
-  if (hits.size !== 1) throw new Error('trae_credential_profile_unknown');
-  return { prefix: Buffer.from(hits.values().next().value), digest: hash.digest('hex') };
+  let material;
+  if (hits.size === 1) material = hits.values().next().value;
+  else if (anchored.size === 1) {
+    const candidate = hits.get(anchored.values().next().value);
+    if ([...hits.values()].filter(value => value === candidate).length === 1) material = candidate;
+  }
+  if (material === undefined) throw new Error('trae_credential_profile_unknown');
+  return { prefix: Buffer.from(material), digest: hash.digest('hex') };
 }
 
 /**
@@ -328,9 +339,10 @@ export function recordVerifiedBuild(cacheFile, profile) {
  * verifyCredentialProfileAgainstCatalog proves an evergreen profile without
  * writing anything: one existing `ak` must decrypt with the derived key. That
  * is the account's own encoding check; the plaintext may be a user upstream
- * key. A verified profile passes directly. An empty catalog is either
- * provisional on a dual-library build when allowed. An unverified
- * harness-only build requires an independent catalog credential.
+ * key. Callers pass only independent credentials: entries not managed by this
+ * plugin, or the original `ak` saved before adoption. A verified profile
+ * passes directly. An empty catalog is provisional when allowed. A
+ * single-library build is never verified or cached from its own write readback.
  */
 export function verifyCredentialProfileAgainstCatalog(profile, entries,
   { allowEmpty = process.env.MAGPIE_TRAE_REQUIRE_EXISTING_AK !== '1', cacheFile } = {}) {
@@ -350,7 +362,7 @@ export function verifyCredentialProfileAgainstCatalog(profile, entries,
     if (cacheFile) recordVerifiedBuild(cacheFile, profile);
     return { ok: true, trust: 'cryptographically_verified', matched };
   }
-  if (!allowEmpty || profile?.digests?.legacy === null) throw new Error('trae_credential_empty_catalog_unverified');
+  if (!allowEmpty) throw new Error('trae_credential_empty_catalog_unverified');
   return { ok: true, trust: 'empty_catalog_provisional', provisional: true };
 }
 
@@ -376,7 +388,11 @@ export function localCredential(file, { profile = readNativeCredentialProfile() 
   let stored;
   try { stored = JSON.parse(fs.readFileSync(file, 'utf8')); }
   catch (error) { if (error.code !== 'ENOENT') throw new Error('trae_credential_cache_unreadable'); }
-  if (stored?.version === 1 && stored.profile === profile.id && decodeCredential(stored.ak, profile) === LOCAL_TOKEN) return stored.ak;
+  let cached = false;
+  if (stored?.version === 1 && stored.profile === profile.id) {
+    try { cached = decodeCredential(stored.ak, profile) === LOCAL_TOKEN; } catch { /* Stale key material. */ }
+  }
+  if (cached) return stored.ak;
   const ak = encodeCredential(LOCAL_TOKEN, profile);
   if (decodeCredential(ak, profile) !== LOCAL_TOKEN) throw new Error('trae_credential_self_check_failed');
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });

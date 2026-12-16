@@ -45,7 +45,7 @@ macOS 版 Trae CN 3.4.32 只需 `libharness.dylib`。旧版随附 `libai_agent.d
 | 通道 | 适用构建 | 判定依据 | `trust` 取值 |
 | --- | --- | --- | --- |
 | 通道 1：已核验白名单 | 下表列出的固定构建 | 库布局及对应的 SHA-256 与记录一致 | `verified` |
-| 通道 2：`3.4.x` 通用通道 | 其他 `3.4.x` 构建 | 检查库中的结构，再用账户里已有的 `ak` 验证 | `evergreen` → `cryptographically_verified` / `cached` |
+| 通道 2：`3.4.x` 通用通道 | 其他 `3.4.x` 构建 | 检查库中的结构，再用独立 `ak` 验证；空目录可临时写入 | `evergreen` → `cryptographically_verified` / `cached`，空目录冷启动为 `empty_catalog_provisional` |
 
 ### 已核验构建
 
@@ -65,18 +65,18 @@ macOS 只对标准安装启用原生同步，即 `/Applications/Trae CN.app` 或
 
 ### 通道 2 的三步确认
 
-1. 检查库中的结构。双库布局要求两个库的参数互相印证。Windows 单库布局要求 `harness.dll` 同时包含密钥材料和唯一可识别的 AAD 指令序列。macOS 单库布局要求 `libharness.dylib` 中的两个标记之间只有一组符合格式的参数。
-2. 对账户目录已有的 `ak` 做认证解密。一条通过即可验证当前构建的参数。
-3. 新增模型后读回目录，确认保存的 `ak` 可解为本地桥接令牌。
+1. 检查库中的结构。双库布局要求两个库的参数互相印证。Windows 单库布局要求 `harness.dll` 同时包含密钥材料和唯一可识别的 AAD 指令序列。macOS 单库布局枚举 `libharness.dylib` 两个标记之间的所有 94 字符候选。只有一个候选，或只有一个候选紧邻后标记时，接受该候选；相同候选重复出现或其他歧义都会失败。
+2. 对账户目录已有的独立 `ak` 做认证解密。一条通过即可验证当前构建的参数。只有不由本插件管理的条目，或接管前保存的原始 `ak`，才算独立证据。
+3. 新增模型后读回目录，确认保存的 `ak` 可解为本地桥接令牌。双库构建在回读成功后记录构建指纹。单库构建不把自身的写入回读当作证明，只有独立 `ak` 验证通过后才记录构建。
 
 ### 冷启动与断路器
 
 | 场景 | 行为 |
 | --- | --- |
-| 账户里已有 `ak`，但都无法解密 | 抛出 `trae_credential_key_unverified`，不写入任何模型 |
-| 双库构建的账户目录为空，且允许临时写入 | 以 `empty_catalog_provisional` 模式写入。首个模型回读成功后记录构建 |
-| 未核验的单库构建缺少已有 `ak`，或双库构建禁止临时写入 | 抛出 `trae_credential_empty_catalog_unverified`，不写入模型 |
-| 通用通道核验通过 | 将构建指纹写入 `~/.config/magpie-trae/verified-builds.json` |
+| 账户里已有独立 `ak`，但都无法解密 | 抛出 `trae_credential_key_unverified`，不写入任何模型 |
+| 账户目录为空，且允许临时写入 | 以 `empty_catalog_provisional` 模式写入。双库构建在首个模型回读成功后记录构建。单库构建保持临时状态，不写入 `verified-builds.json` |
+| 账户目录为空，且禁止临时写入 | 抛出 `trae_credential_empty_catalog_unverified`，不写入模型 |
+| 独立 `ak` 验证通过 | 将构建指纹写入 `~/.config/magpie-trae/verified-builds.json` |
 
 缓存条目包含 `version`、`platform`、`harness`、`legacy` 和 `verifiedAt`。`harness` 和 `legacy` 记录对应库的 SHA-256，单库布局的 `legacy` 为 `null`。启动时，版本、平台和库指纹必须完全一致。
 
@@ -165,7 +165,7 @@ TraeWork 仍由 Trae 云端编排会话。模型请求通过 Trae 原生反向�
 | --- | --- | --- | --- |
 | `port` | 选项 | `3498` | 本地桥接端口，只监听 `127.0.0.1` |
 | `strictBuildGuard` | 选项 | `false` | 只接受已核验白名单构建，关闭 `3.4.x` 通用通道 |
-| `allowUnverifiedEmptyCatalog` | 选项 | `true` | 允许通用通道的双库构建在空目录中临时写入 |
+| `allowUnverifiedEmptyCatalog` | 选项 | `true` | 允许通用通道构建在空目录中临时写入 |
 | `updateCheck` | 选项 | `true` | 启用只提示的版本检查 |
 | `TRAE_APP` | 环境变量 | — | 指向包含 `product.json` 的应用资源目录，用于非标准安装 |
 | `MAGPIE_TRAE_PORT` | 环境变量 | `3498` | `magpie-trae` CLI 查询 `/health` 时使用的端口 |
@@ -225,7 +225,7 @@ macOS 上还可以用 `TRAE_CN_APP_ROOT` 指向应用资源目录。
 | `trae_credential_build_unsupported` | 白名单版本的库布局或哈希不匹配 | 确认 Trae 安装完整，必要时重装 |
 | `trae_credential_layout_unsupported` | 缺少所需的原生库，或当前库布局尚不支持 | 确认安装完整，或手动接入 |
 | `trae_credential_key_unverified` | 账户已有 `ak`，但都无法用本机密钥解密 | 不写入任何模型。升级插件后重试 |
-| `trae_credential_empty_catalog_unverified` | 目录缺少可用于核验的 `ak`，且当前构建无法临时写入 | 先在 Trae 中创建一个自定义模型 |
+| `trae_credential_empty_catalog_unverified` | 账户目录为空，且临时写入被禁止 | 允许临时写入，或先在 Trae 中创建一个自定义模型 |
 | `trae_credential_profile_unknown` | 原生库缺少可识别的编码结构，或双库交叉校验失败 | 确认安装完整并升级插件 |
 | `trae_credential_self_check_failed` | 编码后无法解回原值 | 升级插件并反馈日志 |
 | `model_edited_in_trae` | 条目在 Trae 中被手动修改 | 插件保留该条目，不再覆盖 |

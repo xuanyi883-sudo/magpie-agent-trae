@@ -116,12 +116,20 @@ export async function syncModels({ paths = syncPaths(), app, port = 3498,
     }
     let remote = await api.list();
     // Verify the credential before cloud writes. Verified and cached builds
-    // pass directly. An unverified harness-only build needs an existing ak.
+    // pass directly. An unverified build needs an independent existing ak;
+    // an empty catalog may start provisionally. Only entries not managed by
+    // this plugin, or the original ak saved before adoption, count as proof.
     // Disconnection only withdraws journaled entries, so it is never gated on
     // a profile that cannot be read from an installed client.
     let verification = null;
     if (!customCredential && connected) {
-      verification = verifyCredentialProfileAgainstCatalog(currentProfile(), remote, {
+      const managedById = state ? new Map(Object.values(state.entries).map(managed => [managed.id, managed])) : null;
+      const proofEntries = managedById ? remote.flatMap(entry => {
+        const managed = managedById.get(entry.id);
+        if (!managed) return [entry];
+        return managed.created === false ? [{ ...entry, ak: managed.before?.ak }] : [];
+      }) : remote;
+      verification = verifyCredentialProfileAgainstCatalog(currentProfile(), proofEntries, {
         allowEmpty: allowUnverifiedEmptyCatalog, cacheFile: paths.verifiedBuilds,
       });
     }
@@ -225,9 +233,11 @@ export async function syncModels({ paths = syncPaths(), app, port = 3498,
           await api.call('add_custom_model', request); await refresh(list => list.some(e => matching(e, request) && e.name === request.display_name));
           entry = remote.find(e => matching(e, request) && e.name === request.display_name);
           if (!entry) throw new Error('trae_model_create_unverified');
-          // A cold-start catalog had no ak to prove the profile. The first
-          // successful add is now the proof; remember the build after readback.
-          if (verification?.provisional) {
+          // A cold-start dual-library catalog had no ak to prove the profile.
+          // The first successful add is now the proof; remember the build
+          // after readback. A single-library build stays provisional until an
+          // independent ak proves it.
+          if (verification?.provisional && profile?.digests?.legacy != null) {
             let matched = false;
             try { matched = decodeCredential(entry.ak, profile) === LOCAL_TOKEN; } catch { /* Keep provisional. */ }
             if (matched) {
@@ -272,8 +282,9 @@ export async function syncModels({ paths = syncPaths(), app, port = 3498,
     }
     // Keep the catalog revision available in bridge status without exposing credentials.
     const revision = createHash('sha256').update(JSON.stringify(remote.map(e => [e.id, fingerprint(e)]).sort())).digest('hex');
+    const trust = verification?.trust ?? profile?.trust;
     const result = { state: connected ? 'synced' : 'disconnected', models: desired.length, warnings, revision, updatedAt: new Date().toISOString(),
-      ...(typeof profile?.trust === 'string' ? { trust: profile.trust } : {}) };
+      ...(typeof trust === 'string' ? { trust } : {}) };
     write(paths.status, result);
     return result;
   } finally { unlock(); }
