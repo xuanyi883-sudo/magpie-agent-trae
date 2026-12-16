@@ -6,15 +6,16 @@
 
 Use Magpie models and routing groups right from the Trae CN model picker.
 
+This repository is based on [lmy414/magpie-agent-trae](https://github.com/lmy414/magpie-agent-trae) (MIT). It fixes first-time import and `invalid ak` errors on newer Trae CN builds on macOS.
+
 [中文](README.md) | [English](README.en.md)
 
-[![CI](https://img.shields.io/github/actions/workflow/status/lmy414/magpie-agent-trae/ci.yml?branch=main&label=CI)](https://github.com/lmy414/magpie-agent-trae/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/lmy414/magpie-agent-trae)](https://github.com/lmy414/magpie-agent-trae/releases)
+[![CI](https://img.shields.io/github/actions/workflow/status/xuanyi883-sudo/magpie-agent-trae/ci.yml?branch=main&label=CI)](https://github.com/xuanyi883-sudo/magpie-agent-trae/actions/workflows/ci.yml)
 [![Node](https://img.shields.io/badge/Node-%3E%3D20-339933)](package.json)
-[![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS-0078D4)](#compatibility-and-dual-channel-verification)
-[![License](https://img.shields.io/github/license/lmy414/magpie-agent-trae)](LICENSE)
+[![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS-0078D4)](#compatibility-and-credential-verification)
+[![License](https://img.shields.io/github/license/xuanyi883-sudo/magpie-agent-trae)](LICENSE)
 
-[Overview](#overview) · [Compatibility](#compatibility-and-dual-channel-verification) · [Install](#install-and-update) · [How it works](#how-it-works) · [Configuration](#configuration-and-environment-variables) · [CLI](#cli-reference) · [Diagnostics](#diagnostics-and-state-files) · [Security](#security-and-privacy-boundaries)
+[Overview](#overview) · [Differences from upstream](#differences-from-upstream) · [Compatibility](#compatibility-and-credential-verification) · [Install and use](#install-and-use) · [How it works](#how-it-works) · [Configuration](#configuration-and-environment-variables) · [CLI](#cli-reference) · [Diagnostics](#diagnostics-and-state-files) · [Security](#security-and-privacy-boundaries)
 
 </div>
 
@@ -34,11 +35,20 @@ The plugin runs a loopback bridge on `127.0.0.1` and forwards Trae model request
 
 Image support, tool calls, and reasoning depend on the upstream model. Upstream errors such as expired plans, rate limits, and insufficient balances are passed through unchanged.
 
-## Compatibility and Dual-Channel Verification
+## Differences from upstream
 
-The plugin scans the installed Trae CN libraries read-only and encodes the local bridge token and empty SK with AES-256-GCM. Windows 3.4.33 provides all encoding parameters in `harness.dll`. Older Windows builds also use `ai_agent.dll`. The plugin reads the encoding parameters at runtime.
+This repository starts from upstream `lmy414/magpie-agent-trae` v0.4.5. The changes target macOS and the evergreen `3.4.x` channel:
 
-Trae CN 3.4.32 on macOS requires only `libharness.dylib`. On older builds that include `libai_agent.dylib`, the plugin checks both libraries.
+1. Fixes `invalid ak` on macOS. When the single-library scanner reads `libharness.dylib`, the 94-character credential material can follow a hexadecimal character, as with `type` in Trae CN 3.4.36. The old code started matching at that character, shifted the material by one byte, and derived a wrong key and AAD. The scanner now enumerates every overlapping candidate between the two markers. It accepts only a unique candidate, or only the candidate that ends at the trailing marker. Any other ambiguity fails.
+2. Cold start on an empty catalog. An unverified single-library build (macOS 3.4.32 and later) now writes models with `empty_catalog_provisional` instead of failing with `trae_credential_empty_catalog_unverified`.
+3. No self-verification from the plugin's own writes. Only entries not managed by this plugin, or the original `ak` saved before adoption, can prove the build key. A single-library build stays provisional. It is neither promoted after reading back its own `ak` nor written to `verified-builds.json`.
+4. Credential cache self-heal. When `local-credential.json` matches the current profile but its old `ak` cannot be decoded, the plugin regenerates it with the current key instead of stalling sync.
+
+All other behavior, state files, and error codes match upstream.
+
+## Compatibility and Credential Verification
+
+The plugin scans the installed Trae CN libraries read-only and encodes the local bridge token and empty SK with AES-256-GCM. Windows 3.4.33 reads all parameters from `harness.dll`; older Windows builds also use `ai_agent.dll`. macOS 3.4.32 and later need only `libharness.dylib`. On older builds that include `libai_agent.dylib`, the plugin checks both libraries. The plugin reads the encoding parameters at runtime.
 
 Credential verification has two channels. Both finish before anything is written to the cloud.
 
@@ -61,11 +71,13 @@ Credential verification has two channels. Both finish before anything is written
 | macOS 3.4.28 | — | Both dylib SHA-256 hashes, credential derivation, catalog readback for four models, and one chat request verified |
 | macOS 3.4.32 | — | The plugin checks the SHA-256 hash of `libharness.dylib`. Automated tests cover single-library parsing and install detection in strict mode |
 
+macOS 3.4.36 is not in the whitelist. It was tested through the evergreen `3.4.x` channel: credential derivation matched the native library, 249 models synced, and a chat request in Trae completed.
+
 macOS native sync requires a standard install at `/Applications/Trae CN.app` or `~/Applications/Trae CN.app`. Use manual setup for other macOS locations.
 
-### The three checks on channel 2
+### The three checks on the evergreen channel
 
-1. Check the library structure. In a dual-library layout, the two libraries must agree on the encoding parameters. A Windows harness-only layout requires a recognizable key block and a unique AAD instruction sequence in `harness.dll`. On macOS, a harness-only scan enumerates every matching 94-character candidate between the two markers in `libharness.dylib`. It accepts a unique candidate, or the unique candidate that ends at the trailing marker. It fails on any other ambiguity, including a repeated copy of the same candidate.
+1. Check the library structure. In a dual-library layout, the two libraries must agree on the encoding parameters. A Windows harness-only layout requires a recognizable key block and a unique AAD instruction sequence in `harness.dll`. A macOS single-library scan enumerates every matching 94-character candidate between the two markers in `libharness.dylib`. It accepts a unique candidate, or the unique candidate that ends at the trailing marker. It fails on any other ambiguity, including a repeated copy of the same candidate.
 2. Authenticate an existing independent `ak` from the account catalog. One successful decryption verifies the build's encoding parameters. Only entries not managed by this plugin, or the original `ak` saved before adoption, count as independent evidence.
 3. After creating a model, read the catalog back and check that the stored `ak` decrypts to the local bridge token. A dual-library build records its fingerprints after this readback. A single-library build does not use its own write readback as proof; it is recorded only after an independent `ak` verifies.
 
@@ -78,48 +90,31 @@ macOS native sync requires a standard install at `/Applications/Trae CN.app` or 
 | The account catalog is empty and provisional writes are disabled | Throws `trae_credential_empty_catalog_unverified` before writing models |
 | An independent `ak` verifies the build | Saves its build fingerprints in `~/.config/magpie-trae/verified-builds.json` |
 
-Each cache entry contains `version`, `platform`, `harness`, `legacy`, and `verifiedAt`. The `harness` and `legacy` fields hold their respective library hashes. For a harness-only layout, `legacy` is `null`. A cache hit requires the same version, platform, and library fingerprints.
+Each cache entry contains `version`, `platform`, `harness`, `legacy`, and `verifiedAt`. The `harness` and `legacy` fields hold their respective library hashes. For a single-library layout, `legacy` is `null`. A cache hit requires the same version, platform, and library fingerprints.
 
 ### Strict mode
 
-Channel 2 is on by default. With `MAGPIE_TRAE_STRICT_BUILD_GUARD=1` or the `"strictBuildGuard": true` plugin option, only whitelisted builds use native sync and everything else falls back to manual setup. This suits environments pinned to known builds.
+The evergreen channel is on by default. With `MAGPIE_TRAE_STRICT_BUILD_GUARD=1` or the `"strictBuildGuard": true` plugin option, only whitelisted builds use native sync and everything else falls back to manual setup. This suits environments pinned to known builds.
 
 When `applicationName` exists and is not `trae-cn`, the client is treated as a non-Trae CN install and uses manual setup without reading the native libraries.
 
-## Install and Update
+## Install and Use
 
-Install and sign in to Trae CN, configure a working model in Magpie, then install the plugin from GitHub Releases:
-
-```sh
-magpie plugin add "github:lmy414/magpie-agent-trae#v0.4.5"
-```
-
-### Version check and manual upgrade
-
-The plugin checks GitHub Releases at most once every 6 hours (with ETag caching) and **only notifies; it never installs**. When a newer release exists, it logs one hint and reports both versions in the `update` field of `/health`. Upgrading stays your decision.
+Install and sign in to Trae CN, configure a working model in Magpie, then install this repository's plugin:
 
 ```sh
-magpie-trae update --check   # check GitHub Releases only
-magpie-trae update           # check and hand the latest release tag to Magpie
+magpie plugin add "github:xuanyi883-sudo/magpie-agent-trae"
 ```
 
-Set `MAGPIE_TRAE_NO_UPDATE_CHECK=1` or the `"updateCheck": false` plugin option to turn the check off.
-
-### Other install paths
-
-| Method | Command | Use |
-| --- | --- | --- |
-| GitHub Release | `magpie plugin add "github:lmy414/magpie-agent-trae#v0.4.5"` | Default; installs a published release tag |
-| Track main | `magpie plugin add "github:lmy414/magpie-agent-trae"` | Follows the `main` branch; works with `magpie plugin update` |
-| Offline | Download `magpie-agent-trae-0.4.5.tgz`, verify its SHA-256, extract it, then run `magpie plugin add .` from the `package` directory | No network access |
-
-The release page carries the `.tgz` and `SHA256SUMS.txt`: [Releases](https://github.com/lmy414/magpie-agent-trae/releases)
+This repository ships from the `main` branch and has no separate Release. The plugin's built-in update check still queries GitHub Releases in the upstream `lmy414/magpie-agent-trae` repository. If `magpie-trae update` installs a newer upstream release, that release replaces this repository's fixes. To return to this repository's version, run the `magpie plugin add` command above again. Set `MAGPIE_TRAE_NO_UPDATE_CHECK=1` or the `"updateCheck": false` plugin option to turn the check off.
 
 ### Turning it on
 
-Enable Trae on Magpie's Agents page. If Trae is hidden, expand the remaining agents at the bottom of the list. The plugin uses `dir: '~/.trae-cn'` for discovery on Windows and macOS; that is Trae's cross-platform product data directory.
+Enable Trae on Magpie's Agents page. If Trae is hidden, expand the remaining agents at the bottom of the list. The plugin uses `dir: '~/.trae-cn'` for discovery on Windows and macOS. That is Trae's cross-platform product data directory.
 
 After the initial sync, open Trae's model picker and select an entry ending in `· Magpie`. No Trae restart is required. **An already-open picker keeps its current list**: after adding or removing models in Magpie, wait for sync, then close and reopen the picker, or switch projects, or restart Trae.
+
+On a first sync with an empty account catalog, the status may show `empty_catalog_provisional`. This is a normal provisional state and the models work. Once the account has an independent `ak`, the plugin verifies the build and records it automatically.
 
 ### Manual setup
 
@@ -127,7 +122,7 @@ Run `magpie-trae setup` for the bridge URL and local token, and `magpie-trae mod
 
 Under **Settings → Models** in Trae, add an OpenAI Chat Completions custom model, enable the full URL option, and enter the bridge URL, local token, and model ID. Manage those entries in Trae's settings afterwards. [Trae model settings](https://docs.trae.cn/work_models)
 
-Keep Magpie running and Trae signed in. Restart Magpie after moving or upgrading Trae so the plugin detects the installation again. Install only one of the standalone and community packages so two runtimes never manage the same configuration.
+Keep Magpie running and Trae signed in. Restart Magpie after moving or upgrading Trae so the plugin detects the installation again. Install only one copy of this repository or a community package on a computer, so two runtimes never manage the same configuration.
 
 ## How it works
 
@@ -226,7 +221,7 @@ The state directory is `0700` and files are `0600`.
 | `trae_credential_layout_unsupported` | A required library is missing or the layout is unsupported | Check the installation or use manual setup |
 | `trae_credential_key_unverified` | The account has `ak` values, none decrypt with the local key | No model is written. Upgrade the plugin and retry |
 | `trae_credential_empty_catalog_unverified` | The account catalog is empty and provisional writes are disabled | Allow provisional writes, or create a custom model in Trae first |
-| `trae_credential_profile_unknown` | Credential structure is missing or ambiguous, or cross-library checks failed | Check the installation and upgrade the plugin |
+| `trae_credential_profile_unknown` | Credential structure is missing, candidates are ambiguous, or cross-library checks failed | Check the installation and upgrade the plugin |
 | `trae_credential_self_check_failed` | An encoded value does not decode back | Upgrade the plugin and report the logs |
 | `model_edited_in_trae` | An entry was edited by hand in Trae | The plugin keeps it and stops overwriting |
 | `trae_account_changed` | The signed-in account differs from the journal | The plugin stops using the old journal; confirm the account and resync |
@@ -234,11 +229,20 @@ The state directory is `0700` and files are `0600`.
 
 For issue reports, share the plugin and Trae versions, error codes, and status information with credentials removed. Connection and recovery files may contain credentials; do not upload them.
 
+## FAQ
+
+| Symptom | Action |
+| --- | --- |
+| No `· Magpie` entry in the model picker | Run `magpie-trae status` and wait for sync state `synced`. Close and reopen the model picker, switch projects, or restart Trae |
+| Chat fails with `invalid ak` | Confirm Trae is 3.4.x and installed in a standard location. Restart Magpie so the plugin reads the native library again. If it still fails, the current build may need adaptation; use manual setup in the meantime |
+| Status shows `empty_catalog_provisional` | This is the provisional state for a first auto-import into an empty catalog. Models work. The build upgrades and caches after the account has an independent `ak` |
+| Sync status is `pending` | Check `code` in `sync-status.json` and the Magpie log. Common causes are a signed-out Trae client, a version outside `3.4.x`, or a changed library layout |
+
 ## Rollback, Uninstall, and Legacy Cleanup
 
 - Manual setup: disable Trae in Magpie, remove unwanted manual entries under **Settings → Models** in Trae, then uninstall the plugin.
 - Native sync: disable Trae in Magpie, wait for the sync status to become `disconnected`, then uninstall. Keep `managed-models.json` until rollback finishes.
-- Roll back a version: `magpie plugin add "github:lmy414/magpie-agent-trae#v0.4.1"`, or use the matching `.tgz`.
+- Return to upstream v0.4.5: `magpie plugin add "github:lmy414/magpie-agent-trae#v0.4.5"`. Older upstream versions are on [upstream Releases](https://github.com/lmy414/magpie-agent-trae/releases).
 
 ### Legacy 0.3.x cleanup
 
@@ -271,7 +275,7 @@ npm run acceptance    # requires a local Magpie and its Bun host
 npm pack --dry-run    # inspect the package contents
 ```
 
-`npm test` covers credential channels, single- and dual-library scanning and hash verification, the circuit breaker, cold start, the sync journal, rollback, bridge authentication, and update checks. `npm run acceptance` uses a temporary home and local test servers to check Agent registration, catalog changes, forwarding, and Library restoration without calling real model accounts.
+`npm test` covers credential channels, single- and dual-library scanning and hash verification, the circuit breaker, cold start, the sync journal, rollback, bridge authentication, and update checks. It also includes the regression tests added in this repository: candidate shifting when a hexadecimal character precedes the material, single-library cold start, independent `ak` evidence filtering, and credential cache self-heal. `npm run acceptance` uses a temporary home and local test servers to check Agent registration, catalog changes, forwarding, and Library restoration without calling real model accounts.
 
 ### Known issue
 
@@ -279,6 +283,8 @@ The long-session `3003 / SSE finish` error remains open. Diagnostics observed a 
 
 ## License and Acknowledgments
 
-The project uses the MIT license and ships without Trae client files. The login-state decoder comes from a community implementation, and icon attribution is documented separately. [LICENSE](LICENSE), [THIRD_PARTY.md](THIRD_PARTY.md), [ASSET_NOTICE.md](ASSET_NOTICE.md)
+The project uses the MIT license and ships without Trae client files.
 
-Windows multi-drive discovery follows CN-P5's [Magpie Trae Evergreen](https://github.com/CN-P5/magpie-trae-evergreen). The adapter uses Magpie's Agent interface and references the community plugins. [Magpie Agent docs](https://usemagpie.ai/docs/plugins#agents), [Magpie community plugins](https://github.com/magpie-community/plugins)
+This repository is based on [lmy414/magpie-agent-trae](https://github.com/lmy414/magpie-agent-trae). The original author and contributors are recorded in the upstream repository. The login-state decoder comes from a community implementation, and icon attribution is documented separately. See [LICENSE](LICENSE), [THIRD_PARTY.md](THIRD_PARTY.md), [ASSET_NOTICE.md](ASSET_NOTICE.md).
+
+Windows multi-drive discovery follows CN-P5's [Magpie Trae Evergreen](https://github.com/CN-P5/magpie-trae-evergreen). The adapter uses Magpie's Agent interface and references the community plugins. See [Magpie Agent docs](https://usemagpie.ai/docs/plugins#agents) and [Magpie community plugins](https://github.com/magpie-community/plugins).

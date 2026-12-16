@@ -6,15 +6,16 @@
 
 在 Trae CN 的模型菜单里直接使用 Magpie 的模型和路由组。
 
+本仓库基于 [lmy414/magpie-agent-trae](https://github.com/lmy414/magpie-agent-trae)（MIT）修改，修复了 macOS 新版 Trae CN 首次导入和 `invalid ak` 的问题。
+
 [中文](README.md) | [English](README.en.md)
 
-[![CI](https://img.shields.io/github/actions/workflow/status/lmy414/magpie-agent-trae/ci.yml?branch=main&label=CI)](https://github.com/lmy414/magpie-agent-trae/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/lmy414/magpie-agent-trae)](https://github.com/lmy414/magpie-agent-trae/releases)
+[![CI](https://img.shields.io/github/actions/workflow/status/xuanyi883-sudo/magpie-agent-trae/ci.yml?branch=main&label=CI)](https://github.com/xuanyi883-sudo/magpie-agent-trae/actions/workflows/ci.yml)
 [![Node](https://img.shields.io/badge/Node-%3E%3D20-339933)](package.json)
-[![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS-0078D4)](#兼容性与双通道验证)
-[![License](https://img.shields.io/github/license/lmy414/magpie-agent-trae)](LICENSE)
+[![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS-0078D4)](#兼容性与凭据验证)
+[![License](https://img.shields.io/github/license/xuanyi883-sudo/magpie-agent-trae)](LICENSE)
 
-[概览](#概览) · [兼容性](#兼容性与双通道验证) · [安装](#安装与更新) · [工作原理](#工作原理) · [配置](#配置与环境变量) · [CLI](#cli-参考) · [诊断](#诊断与状态文件) · [安全](#安全与隐私边界)
+[概览](#概览) · [与原版的区别](#与原版的区别) · [兼容性](#兼容性与凭据验证) · [安装与使用](#安装与使用) · [工作原理](#工作原理) · [配置](#配置与环境变量) · [CLI](#cli-参考) · [诊断](#诊断与状态文件) · [安全](#安全与隐私边界)
 
 </div>
 
@@ -34,18 +35,27 @@
 
 图片、工具和思考能力取决于所选上游。上游的套餐到期、限流和余额不足会原样返回。
 
-## 兼容性与双通道验证
+## 与原版的区别
 
-插件以只读方式扫描 Trae CN 的原生库，再用 AES-256-GCM 编码本地桥接令牌和空 SK。Windows 3.4.33 从 `harness.dll` 读取全部参数。旧版 Windows 还使用 `ai_agent.dll`。编码参数仅在运行时读取。
+本仓库基于上游 `lmy414/magpie-agent-trae` v0.4.5 的代码修改，改动集中在 macOS 和 `3.4.x` 通用通道：
 
-macOS 版 Trae CN 3.4.32 只需 `libharness.dylib`。旧版随附 `libai_agent.dylib` 时，插件会同时检查两个库。
+1. 修复 macOS `invalid ak`。macOS 单库布局扫描 `libharness.dylib` 时，94 位凭据材料前面可能紧挨十六进制字符，例如 3.4.36 里的 `type`。旧实现会从那个字符开始匹配，导致材料错位一个字节，派生出的密钥和 AAD 全错。现在枚举两个标记之间的全部重叠候选，只接受唯一候选或唯一紧邻结束标记的候选，其他情况直接报错。
+2. 空目录首次安装自动导入。未核验的单库构建（macOS 3.4.32 及以上）遇到空账户目录时，现在也以 `empty_catalog_provisional` 模式写入模型，不再报 `trae_credential_empty_catalog_unverified`。
+3. 不再把自己的写入当作验证。只有非本插件管理的条目，或接管前保存的原始 `ak`，才能证明当前构建的密钥。单库构建保持临时状态，不会在回读自己写入的 `ak` 后升级为已核验，也不写入 `verified-builds.json`。
+4. 凭据缓存可以自愈。`local-credential.json` 的 `profile` 匹配但旧 `ak` 无法解码时，自动用当前密钥重新生成，同步不会卡住。
 
-凭据验证分两条通道，二者都会在写入云端之前完成。
+其余功能、状态文件和错误代码与上游相同。
+
+## 兼容性与凭据验证
+
+插件以只读方式扫描 Trae CN 的原生库，再用 AES-256-GCM 编码本地桥接令牌和空 SK。Windows 3.4.33 从 `harness.dll` 读取全部参数，旧版 Windows 还使用 `ai_agent.dll`。macOS 3.4.32 及以上只需 `libharness.dylib`，旧版随附 `libai_agent.dylib` 时插件会同时检查两个库。编码参数仅在运行时读取。
+
+凭据验证分两条通道，二者都在写入云端之前完成。
 
 | 通道 | 适用构建 | 判定依据 | `trust` 取值 |
 | --- | --- | --- | --- |
 | 通道 1：已核验白名单 | 下表列出的固定构建 | 库布局及对应的 SHA-256 与记录一致 | `verified` |
-| 通道 2：`3.4.x` 通用通道 | 其他 `3.4.x` 构建 | 检查库中的结构，再用独立 `ak` 验证；空目录可临时写入 | `evergreen` → `cryptographically_verified` / `cached`，空目录冷启动为 `empty_catalog_provisional` |
+| 通道 2：`3.4.x` 通用通道 | 其他 `3.4.x` 构建 | 检查库中的结构，再用独立 `ak` 验证；空目录可临时写入 | `evergreen` → `cryptographically_verified` / `cached`；空目录冷启动为 `empty_catalog_provisional` |
 
 ### 已核验构建
 
@@ -61,11 +71,13 @@ macOS 版 Trae CN 3.4.32 只需 `libharness.dylib`。旧版随附 `libai_agent.d
 | macOS 3.4.28 | — | 已核验双 dylib SHA-256、凭据派生、4 个现有模型目录回读及一次对话请求 |
 | macOS 3.4.32 | — | 按 `libharness.dylib` 的 SHA-256 核验构建。自动化测试覆盖单库解析和严格模式下的安装识别 |
 
+macOS 3.4.36 不在白名单中，已通过 `3.4.x` 通用通道实测：凭据派生与原生库一致，249 个模型同步成功，并在 Trae 中完成一次对话。
+
 macOS 只对标准安装启用原生同步，即 `/Applications/Trae CN.app` 或 `~/Applications/Trae CN.app`。其他位置的 macOS 安装走手动接入。
 
-### 通道 2 的三步确认
+### 通用通道的三步确认
 
-1. 检查库中的结构。双库布局要求两个库的参数互相印证。Windows 单库布局要求 `harness.dll` 同时包含密钥材料和唯一可识别的 AAD 指令序列。macOS 单库布局枚举 `libharness.dylib` 两个标记之间的所有 94 字符候选。只有一个候选，或只有一个候选紧邻后标记时，接受该候选；相同候选重复出现或其他歧义都会失败。
+1. 检查库中的结构。双库布局要求两个库的参数互相印证。Windows 单库布局要求 `harness.dll` 同时包含密钥材料和唯一可识别的 AAD 指令序列。macOS 单库布局枚举 `libharness.dylib` 两个标记之间的所有 94 字符候选。只有一个候选，或只有一个候选紧邻结束标记时，接受该候选；相同候选重复出现或其他歧义都会失败。
 2. 对账户目录已有的独立 `ak` 做认证解密。一条通过即可验证当前构建的参数。只有不由本插件管理的条目，或接管前保存的原始 `ak`，才算独立证据。
 3. 新增模型后读回目录，确认保存的 `ak` 可解为本地桥接令牌。双库构建在回读成功后记录构建指纹。单库构建不把自身的写入回读当作证明，只有独立 `ak` 验证通过后才记录构建。
 
@@ -82,38 +94,19 @@ macOS 只对标准安装启用原生同步，即 `/Applications/Trae CN.app` 或
 
 ### 严格模式
 
-默认开启通道 2。设置 `MAGPIE_TRAE_STRICT_BUILD_GUARD=1` 或插件选项 `"strictBuildGuard": true` 后，只接受上表白名单中的构建，其他版本一律回退到手动接入。适合只在已知构建上运行的环境。
+默认开启通用通道。设置 `MAGPIE_TRAE_STRICT_BUILD_GUARD=1` 或插件选项 `"strictBuildGuard": true` 后，只接受上表白名单中的构建，其他版本一律回退到手动接入。适合只在已知构建上运行的环境。
 
 `applicationName` 存在且不是 `trae-cn` 时，客户端按非 Trae CN 处理，进入手动接入，不读取原生库。
 
-## 安装与更新
+## 安装与使用
 
-先安装并登录 Trae CN，在 Magpie 中配置可用模型，然后从 GitHub Release 安装插件：
-
-```sh
-magpie plugin add "github:lmy414/magpie-agent-trae#v0.4.5"
-```
-
-### 版本检查与手动升级
-
-插件每 6 小时最多检查一次 GitHub Releases（带 ETag 缓存），**只提示，不自动安装**。检测到新版本时，日志会输出一条提示，`/health` 的 `update` 字段也会给出当前版本与最新版本。升级仍由你决定。
+先安装并登录 Trae CN，在 Magpie 中配置可用模型，然后安装本仓库的插件：
 
 ```sh
-magpie-trae update --check   # 只检查最新 Release，不安装
-magpie-trae update           # 检查并交给 Magpie 安装最新 Release 标签
+magpie plugin add "github:xuanyi883-sudo/magpie-agent-trae"
 ```
 
-设置 `MAGPIE_TRAE_NO_UPDATE_CHECK=1` 或插件选项 `"updateCheck": false` 可以关闭检查。
-
-### 其他安装方式
-
-| 方式 | 命令 | 用途 |
-| --- | --- | --- |
-| GitHub Release | `magpie plugin add "github:lmy414/magpie-agent-trae#v0.4.5"` | 默认方式，安装正式发布版本 |
-| 跟踪主分支 | `magpie plugin add "github:lmy414/magpie-agent-trae"` | 跟随 `main` 分支，可配合 `magpie plugin update` 拉取最新提交 |
-| 离线包 | 下载 `magpie-agent-trae-0.4.5.tgz`，校验 SHA-256 后解压，在 `package` 目录运行 `magpie plugin add .` | 无网络环境 |
-
-发布页提供 `.tgz` 和 `SHA256SUMS.txt`：[Releases](https://github.com/lmy414/magpie-agent-trae/releases)
+本仓库跟随 `main` 分支分发，没有独立的 Release。插件内置的版本检查仍然查询上游 `lmy414/magpie-agent-trae` 的 GitHub Releases。如果你执行 `magpie-trae update` 并安装了上游新版本，上游版本会覆盖本仓库的修复。要切回本仓库版本，重新运行上面的 `magpie plugin add` 命令。设置 `MAGPIE_TRAE_NO_UPDATE_CHECK=1` 或插件选项 `"updateCheck": false` 可以关闭检查。
 
 ### 打开接入
 
@@ -121,13 +114,15 @@ magpie-trae update           # 检查并交给 Magpie 安装最新 Release 标�
 
 初次同步完成后，打开 Trae 的模型菜单，选择带“· Magpie”后缀的条目，无需重启 Trae。**已打开的模型菜单会保留原列表**：在 Magpie 增删模型后，等同步完成，再关闭并重新打开模型菜单，或切换项目、重启 Trae。
 
+首次在空账户目录上同步时，状态可能显示 `empty_catalog_provisional`。这是正常的临时状态，模型可以直接使用。账户里出现独立 `ak` 后，插件会自动完成验证并记录当前构建。
+
 ### 手动接入
 
 运行 `magpie-trae setup` 查看桥接 URL 和本地令牌，运行 `magpie-trae models` 查看模型 ID。在源码目录可改用 `node cli.mjs setup` 和 `node cli.mjs models`。
 
 在 Trae 的“设置 → 模型”中添加 OpenAI Chat Completions 自定义模型，打开“完整 URL”，填入桥接 URL、本地令牌和模型 ID。之后在 Trae 的设置里管理这些条目。[Trae 模型设置](https://docs.trae.cn/work_models)
 
-保持 Magpie 运行、Trae 登录。移动安装位置或升级 Trae 后，重启 Magpie 让插件重新识别客户端。只安装本仓库或社区包中的一个版本，避免两个运行时管理同一套配置。
+保持 Magpie 运行、Trae 登录。移动安装位置或升级 Trae 后，重启 Magpie 让插件重新识别客户端。同一台电脑只安装本仓库或社区包中的一个版本，避免两个运行时管理同一套配置。
 
 ## 工作原理
 
@@ -226,7 +221,7 @@ macOS 上还可以用 `TRAE_CN_APP_ROOT` 指向应用资源目录。
 | `trae_credential_layout_unsupported` | 缺少所需的原生库，或当前库布局尚不支持 | 确认安装完整，或手动接入 |
 | `trae_credential_key_unverified` | 账户已有 `ak`，但都无法用本机密钥解密 | 不写入任何模型。升级插件后重试 |
 | `trae_credential_empty_catalog_unverified` | 账户目录为空，且临时写入被禁止 | 允许临时写入，或先在 Trae 中创建一个自定义模型 |
-| `trae_credential_profile_unknown` | 原生库缺少可识别的编码结构，或双库交叉校验失败 | 确认安装完整并升级插件 |
+| `trae_credential_profile_unknown` | 原生库缺少可识别的编码结构、候选有歧义，或双库交叉校验失败 | 确认安装完整并升级插件 |
 | `trae_credential_self_check_failed` | 编码后无法解回原值 | 升级插件并反馈日志 |
 | `model_edited_in_trae` | 条目在 Trae 中被手动修改 | 插件保留该条目，不再覆盖 |
 | `trae_account_changed` | 登录账号与恢复日志不一致 | 插件停止使用旧账号日志；确认账号后重新同步 |
@@ -234,11 +229,20 @@ macOS 上还可以用 `TRAE_CN_APP_ROOT` 指向应用资源目录。
 
 报告问题时，提供插件和 Trae 的版本、错误代码和已移除凭据的状态信息。连接信息和恢复日志可能包含凭据，请勿上传。
 
+## 常见问题
+
+| 现象 | 处理 |
+| --- | --- |
+| 模型菜单里没有“· Magpie”条目 | 运行 `magpie-trae status`，等同步状态变成 `synced`。关闭并重新打开模型菜单，或切换项目、重启 Trae |
+| 对话报 `invalid ak` | 确认 Trae 是 3.4.x 并安装在标准位置。重启 Magpie 让插件重新读取原生库。仍失败时，当前构建可能尚未适配，可先改用手动接入 |
+| 状态是 `empty_catalog_provisional` | 空目录首次自动导入的临时状态，模型可以正常使用。账户里出现独立 `ak` 后会自动升级并缓存 |
+| 同步状态是 `pending` | 查看 `sync-status.json` 的 `code` 和 Magpie 日志。常见原因是 Trae 未登录、版本不在 `3.4.x`，或库结构发生了变化 |
+
 ## 回滚、卸载与旧版清理
 
 - 手动接入：在 Magpie 关闭 Trae 接入，再到 Trae 的“设置 → 模型”移除不再使用的手动条目，然后卸载插件。
 - 自动同步：在 Magpie 关闭 Trae 接入，等同步状态变为 `disconnected` 后再卸载。撤回完成前保留 `managed-models.json`。
-- 回滚到旧版本：`magpie plugin add "github:lmy414/magpie-agent-trae#v0.4.1"`，或使用对应的 `.tgz`。
+- 切回上游 v0.4.5：`magpie plugin add "github:lmy414/magpie-agent-trae#v0.4.5"`。上游历史版本见 [上游 Releases](https://github.com/lmy414/magpie-agent-trae/releases)。
 
 ### 旧版 0.3.x 清理
 
@@ -271,14 +275,16 @@ npm run acceptance    # 需要本机 Magpie 与其 Bun 宿主
 npm pack --dry-run    # 检查发布内容
 ```
 
-`npm test` 覆盖凭据通道、单库和双库扫描、哈希核验、断路器、冷启动、同步日志、撤回、桥接鉴权和更新检查。`npm run acceptance` 使用临时用户目录和本地测试服务，检查 Agent 注册、目录变化、转发和资源库恢复，不调用真实模型账户。
+`npm test` 覆盖凭据通道、单库和双库扫描、哈希核验、断路器、冷启动、同步日志、撤回、桥接鉴权和更新检查，也包含本仓库新增的回归测试：十六进制字符紧邻材料时的候选错位、单库构建空目录冷启动、独立 `ak` 证据过滤，以及旧凭据缓存自愈。`npm run acceptance` 使用临时用户目录和本地测试服务，检查 Agent 注册、目录变化、转发和资源库恢复，不调用真实模型账户。
 
 ### 已知问题
 
 长会话的 `3003 / SSE finish` 错误仍在排查。排查中观察到工具结果提交后续接失败，以及 Trae 云端返回 HTTP 500。根因尚未确认。
 
-## 许可与来源
+## 许可与致谢
 
-项目使用 MIT 许可证。安装包不附带 Trae 客户端文件。登录信息解码代码来自社区实现，图标归属另有说明。[LICENSE](LICENSE)、[THIRD_PARTY.md](THIRD_PARTY.md)、[ASSET_NOTICE.md](ASSET_NOTICE.md)
+本项目使用 MIT 许可证，安装包不附带 Trae 客户端文件。
 
-Windows 多盘安装的发现方法参考 CN-P5 的 [Magpie Trae Evergreen](https://github.com/CN-P5/magpie-trae-evergreen)。项目使用 Magpie 的 Agent 接口，实现参考社区插件。[Magpie Agent 文档](https://usemagpie.ai/docs/plugins#agents)、[Magpie 社区插件](https://github.com/magpie-community/plugins)
+本仓库基于 [lmy414/magpie-agent-trae](https://github.com/lmy414/magpie-agent-trae) 修改，原项目的作者与贡献者信息见上游仓库。登录信息解码代码来自社区实现，图标归属另有说明。见 [LICENSE](LICENSE)、[THIRD_PARTY.md](THIRD_PARTY.md)、[ASSET_NOTICE.md](ASSET_NOTICE.md)。
+
+Windows 多盘安装的发现方法参考 CN-P5 的 [Magpie Trae Evergreen](https://github.com/CN-P5/magpie-trae-evergreen)。项目使用 Magpie 的 Agent 接口，实现参考社区插件。见 [Magpie Agent 文档](https://usemagpie.ai/docs/plugins#agents)、[Magpie 社区插件](https://github.com/magpie-community/plugins)。
