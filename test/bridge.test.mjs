@@ -41,7 +41,8 @@ async function fixture(t, respond, options = {}) {
 }
 
 test('Agent is connect-only so model selection belongs to Trae', () => {
-  assert.equal(agent.id, 'trae-local'); assert.equal(agent.model, undefined); assert.equal(agent.effort, undefined);
+  assert.equal(agent.id, 'trae-local'); assert.equal(agent.name, 'Trae CN');
+  assert.equal(agent.model, undefined); assert.equal(agent.effort, undefined);
   const out = connect({ gateway: { v1: 'http://127.0.0.1:3425/v1', key: 'fixture-key' }, models: [] });
   assert.equal(out.gatewayKey, 'fixture-key'); assert.equal(out.version, 2); assert.equal(out.model, undefined);
   assert.throws(() => connect({ gateway: {}, model: {} }));

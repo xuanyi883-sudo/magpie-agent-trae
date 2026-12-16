@@ -17,9 +17,9 @@ if (command === 'setup') {
   const client = installation();
   console.log(`平台 ${client.platform}，客户端版本 ${client.version ?? '未知'}，默认模式 ${client.mode}。`);
   if (client.trust) console.log(`凭据验证通道：${TRUST_LABELS[client.trust] || client.trust}（${client.trust}）。`);
-  console.log('在 Magpie 的 Agent 页面打开 Trae 接入，运行 models 查看可选模型 ID。');
-  if (client.mode === 'native') console.log('添加或移除模型后，请重新打开模型菜单、切换项目或重启 Trae。自动同步的模型带有“· Magpie”后缀。');
-  console.log(`手动接入时，在 Trae 添加 OpenAI Chat Completions 自定义模型，打开完整 URL，填写 http://127.0.0.1:${port}/v1/chat/completions、models 中的模型 ID 和以下本机桥接标记。\n${LOCAL_TOKEN}`);
+  console.log('在 Magpie 的 Agent 页面打开 Trae CN 接入，运行 models 查看可选模型 ID。');
+  if (client.mode === 'native') console.log('添加或移除模型后，请重新打开模型菜单、切换项目或重启 Trae CN。自动同步的模型带有“· Magpie”后缀。');
+  console.log(`手动接入时，在 Trae CN 添加 OpenAI Chat Completions 自定义模型，打开完整 URL，填写 http://127.0.0.1:${port}/v1/chat/completions、models 中的模型 ID 和以下本机桥接标记。\n${LOCAL_TOKEN}`);
   console.log('检查或升级到最新 GitHub Release：magpie-trae update（仅检查：magpie-trae update --check）。');
 } else if (command === 'restore-client') {
   const result = restoreLegacyClientRefresh();

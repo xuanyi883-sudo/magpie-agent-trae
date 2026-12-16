@@ -110,7 +110,7 @@ magpie plugin add "github:xuanyi883-sudo/magpie-agent-trae"
 
 ### 打开接入
 
-在 Magpie 的 Agent 页面打开 Trae 接入开关。如果列表中看不到 Trae，展开底部的“显示其余”。插件在 Windows 和 macOS 上都使用 `dir: '~/.trae-cn'` 发现 Trae，这是 Trae 的跨平台产品数据目录。
+在 Magpie 的 Agent 页面打开 Trae CN 接入开关。如果列表中看不到 Trae CN，展开底部的“显示其余”。插件在 Windows 和 macOS 上都使用 `dir: '~/.trae-cn'` 发现 Trae CN，这是 Trae CN 的跨平台产品数据目录。
 
 初次同步完成后，打开 Trae 的模型菜单，选择带“· Magpie”后缀的条目，无需重启 Trae。**已打开的模型菜单会保留原列表**：在 Magpie 增删模型后，等同步完成，再关闭并重新打开模型菜单，或切换项目、重启 Trae。
 
@@ -240,8 +240,8 @@ macOS 上还可以用 `TRAE_CN_APP_ROOT` 指向应用资源目录。
 
 ## 回滚、卸载与旧版清理
 
-- 手动接入：在 Magpie 关闭 Trae 接入，再到 Trae 的“设置 → 模型”移除不再使用的手动条目，然后卸载插件。
-- 自动同步：在 Magpie 关闭 Trae 接入，等同步状态变为 `disconnected` 后再卸载。撤回完成前保留 `managed-models.json`。
+- 手动接入：在 Magpie 关闭 Trae CN 接入，再到 Trae CN 的“设置 → 模型”移除不再使用的手动条目，然后卸载插件。
+- 自动同步：在 Magpie 关闭 Trae CN 接入，等同步状态变为 `disconnected` 后再卸载。撤回完成前保留 `managed-models.json`。
 - 切回上游 v0.4.5：`magpie plugin add "github:lmy414/magpie-agent-trae#v0.4.5"`。上游历史版本见 [上游 Releases](https://github.com/lmy414/magpie-agent-trae/releases)。
 
 ### 旧版 0.3.x 清理

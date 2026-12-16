@@ -110,7 +110,7 @@ This repository ships from the `main` branch and has no separate Release. The pl
 
 ### Turning it on
 
-Enable Trae on Magpie's Agents page. If Trae is hidden, expand the remaining agents at the bottom of the list. The plugin uses `dir: '~/.trae-cn'` for discovery on Windows and macOS. That is Trae's cross-platform product data directory.
+Enable Trae CN on Magpie's Agents page. If Trae CN is hidden, expand the remaining agents at the bottom of the list. The plugin uses `dir: '~/.trae-cn'` for discovery on Windows and macOS. That is Trae CN's cross-platform product data directory.
 
 After the initial sync, open Trae's model picker and select an entry ending in `· Magpie`. No Trae restart is required. **An already-open picker keeps its current list**: after adding or removing models in Magpie, wait for sync, then close and reopen the picker, or switch projects, or restart Trae.
 
@@ -240,8 +240,8 @@ For issue reports, share the plugin and Trae versions, error codes, and status i
 
 ## Rollback, Uninstall, and Legacy Cleanup
 
-- Manual setup: disable Trae in Magpie, remove unwanted manual entries under **Settings → Models** in Trae, then uninstall the plugin.
-- Native sync: disable Trae in Magpie, wait for the sync status to become `disconnected`, then uninstall. Keep `managed-models.json` until rollback finishes.
+- Manual setup: disable Trae CN in Magpie, remove unwanted manual entries under **Settings → Models** in Trae CN, then uninstall the plugin.
+- Native sync: disable Trae CN in Magpie, wait for the sync status to become `disconnected`, then uninstall. Keep `managed-models.json` until rollback finishes.
 - Return to upstream v0.4.5: `magpie plugin add "github:lmy414/magpie-agent-trae#v0.4.5"`. Older upstream versions are on [upstream Releases](https://github.com/lmy414/magpie-agent-trae/releases).
 
 ### Legacy 0.3.x cleanup
