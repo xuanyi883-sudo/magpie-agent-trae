@@ -62,6 +62,15 @@ test('credential cache stays stable across syncs and regenerates for a profile c
   assert.equal(fs.readFileSync(file, 'utf8'), '{bad');
 });
 
+test('a cache entry with the same profile id but an undecodable ak is regenerated', t => {
+  const file = path.join(tmp(t), 'credential.json');
+  const stale = { ...profile, key: Buffer.alloc(32, 0x62) };
+  fs.writeFileSync(file, JSON.stringify({ version: 1, profile: profile.id, ak: encodeCredential('old-value', stale) }));
+  const ak = localCredential(file, { profile });
+  assert.equal(decodeCredential(ak, profile), LOCAL_TOKEN);
+  assert.equal(decodeCredential(JSON.parse(fs.readFileSync(file, 'utf8')).ak, profile), LOCAL_TOKEN);
+});
+
 // A native-library fixture lays out the exact marker and hex run the scanner
 // expects, but none of these bytes are a real client build.
 const keyHex = seed => seed.repeat(64).slice(0, 64).replace(/[^0-9a-f]/g, '0');
@@ -232,7 +241,10 @@ test('the harness-only build cache requires independent proof and an exact layou
   const version = '3.4.34';
   writeProduct(app, { appVersion: version, applicationName: 'trae-cn' });
   const profile = readNativeCredentialProfile({ local, cacheFile });
-  assert.throws(() => verifyCredentialProfileAgainstCatalog(profile, [], { cacheFile, allowEmpty: true }),
+  assert.deepEqual(verifyCredentialProfileAgainstCatalog(profile, [], { cacheFile, allowEmpty: true }),
+    { ok: true, trust: 'empty_catalog_provisional', provisional: true });
+  assert.equal(profile.verified, false);
+  assert.throws(() => verifyCredentialProfileAgainstCatalog(profile, [], { cacheFile, allowEmpty: false }),
     /trae_credential_empty_catalog_unverified/);
   assert.throws(() => verifyCredentialProfileAgainstCatalog(profile, [{ ak: 'invalid' }], { cacheFile }),
     /trae_credential_key_unverified/);
@@ -436,6 +448,62 @@ test('a macOS harness-only build derives the credential run between both markers
   const acrossBoundaries = readNativeCredentialProfile({ platform: 'darwin', home });
   assert.deepEqual(acrossBoundaries.key, expected.key);
   assert.deepEqual(acrossBoundaries.aad, expected.aad);
+});
+
+test('a macOS harness-only material preceded by a hex digit is not captured one byte early', t => {
+  const home = tmp(t, 'trae-darwin-harness-only-shift-');
+  const app = path.join(home, 'Applications/Trae CN.app/Contents/Resources/app');
+  const modules = path.join(app, 'modules/ai-agent');
+  fs.mkdirSync(modules, { recursive: true });
+  // Trae CN 3.4.36 places the string literal "type" right before the
+  // 94-character run and "key too short" right after it. The trailing "e" is a
+  // hex digit, so a candidate can start one byte early and still match the
+  // character-class regex. Only the run ending at the trailing marker is real.
+  const key = `${'a'.repeat(63)}5`;
+  const material = `${key}${MATERIAL.aad}${MATERIAL.salt}`;
+  const harness = Buffer.from(`random too short${'FIXTURE0'}type${material}key too short`);
+  fs.writeFileSync(path.join(modules, 'libharness.dylib'), harness);
+  writeProduct(app, { appVersion: '3.4.36', applicationName: 'trae-cn' });
+  const profile = readNativeCredentialProfile({ platform: 'darwin', home });
+  const rawKey = Buffer.from(key, 'hex'), salt = Buffer.from(MATERIAL.salt, 'hex');
+  for (let i = 0; i < 8; i++) rawKey[i] ^= salt[i];
+  assert.deepEqual(profile.key, rawKey);
+  assert.deepEqual(profile.aad, Buffer.from(MATERIAL.aad));
+  assert.equal(decodeCredential(encodeCredential(LOCAL_TOKEN, profile), profile), LOCAL_TOKEN);
+});
+
+test('a macOS harness-only region with ambiguous runs and no trailing anchor fails closed', t => {
+  const home = tmp(t);
+  const app = path.join(home, 'Applications/Trae CN.app/Contents/Resources/app');
+  const modules = path.join(app, 'modules/ai-agent');
+  fs.mkdirSync(modules, { recursive: true });
+  const key = `${'a'.repeat(63)}5`;
+  const material = `${key}${MATERIAL.aad}${MATERIAL.salt}`;
+  // Both the shifted run and the real run match the character class, and a
+  // trailing byte separates the material from the marker, so no candidate can
+  // be selected without guessing.
+  fs.writeFileSync(path.join(modules, 'libharness.dylib'),
+    Buffer.from(`random too short${'FIXTURE0'}type${material}Qkey too short`));
+  writeProduct(app, { appVersion: '3.4.36', applicationName: 'trae-cn' });
+  assert.throws(() => readNativeCredentialProfile({ platform: 'darwin', home }), /trae_credential_profile_unknown/);
+});
+
+test('a unique trailing macOS harness-only candidate wins over a disjoint decoy', t => {
+  const home = tmp(t);
+  const app = path.join(home, 'Applications/Trae CN.app/Contents/Resources/app');
+  const modules = path.join(app, 'modules/ai-agent');
+  fs.mkdirSync(modules, { recursive: true });
+  const key = `${'a'.repeat(63)}5`;
+  const material = `${key}${MATERIAL.aad}${MATERIAL.salt}`;
+  const decoy = `${'b'.repeat(64)}${MATERIAL.aad}${MATERIAL.salt}`;
+  fs.writeFileSync(path.join(modules, 'libharness.dylib'),
+    Buffer.from(`random too short${decoy}FIXTUREx${material}key too short`));
+  writeProduct(app, { appVersion: '3.4.36', applicationName: 'trae-cn' });
+  const profile = readNativeCredentialProfile({ platform: 'darwin', home });
+  const rawKey = Buffer.from(key, 'hex'), salt = Buffer.from(MATERIAL.salt, 'hex');
+  for (let i = 0; i < 8; i++) rawKey[i] ^= salt[i];
+  assert.deepEqual(profile.key, rawKey);
+  assert.deepEqual(profile.aad, Buffer.from(MATERIAL.aad));
 });
 
 test('a macOS harness-only build fails closed for malformed material', t => {

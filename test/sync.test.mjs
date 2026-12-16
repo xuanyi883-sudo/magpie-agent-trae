@@ -554,13 +554,56 @@ test('a cold-start empty catalog is refused when allowUnverifiedEmptyCatalog is 
   assert.equal(fs.existsSync(f.paths.verifiedBuilds), false);
 });
 
-test('an unverified harness-only profile cannot start from an empty account catalog', async t => {
-  const profile = testProfile({ version: '3.4.34', digests: { harness: 'a'.repeat(64), legacy: null } });
+test('an unverified harness-only profile cold-starts provisionally and stays provisional without an independent ak', async t => {
+  const profile = testProfile({ version: '3.4.36', digests: { harness: 'a'.repeat(64), legacy: null } });
   const f = credentialSetup(t, { profile, sync: { allowUnverifiedEmptyCatalog: true } });
+  const first = await f.sync();
+  assert.equal(first.state, 'synced');
+  assert.equal(first.trust, 'empty_catalog_provisional');
+  assert.equal(f.api.writes.length, 2);
+  assert.equal(JSON.parse(fs.readFileSync(f.paths.status, 'utf8')).trust, 'empty_catalog_provisional');
+  assert.equal(fs.existsSync(f.paths.verifiedBuilds), false);
+  assert.equal(profile.verified, false);
+  // The second sync reads only entries this plugin created; decoding our own
+  // envelope is not independent proof, so the build stays uncached.
+  const second = await f.sync();
+  assert.equal(second.state, 'synced');
+  assert.equal(second.trust, 'empty_catalog_provisional');
+  assert.equal(f.api.writes.length, 2);
+  assert.equal(fs.existsSync(f.paths.verifiedBuilds), false);
+  assert.equal(f.api.entries.every(entry => decodeCredential(entry.ak, profile) === LOCAL_TOKEN), true);
+});
+
+test('an unverified harness-only profile refuses an empty catalog when provisional writes are disabled', async t => {
+  const profile = testProfile({ version: '3.4.36', digests: { harness: 'a'.repeat(64), legacy: null } });
+  const f = credentialSetup(t, { profile, sync: { allowUnverifiedEmptyCatalog: false } });
   await assert.rejects(f.sync(), /trae_credential_empty_catalog_unverified/);
   assert.equal(f.api.writes.length, 0);
   assert.equal(fs.existsSync(f.paths.credential), false);
   assert.equal(fs.existsSync(f.paths.verifiedBuilds), false);
+});
+
+test('an adopted journal entry proves an unverified profile with its original ak', async t => {
+  const overrides = { version: '3.4.36', platform: 'darwin', digests: { harness: 'a'.repeat(64), legacy: null } };
+  const profile = testProfile({ ...overrides, verified: true, trust: 'verified' });
+  const existing = { id: '9', model: models[0].id, provider: 'custom_openai_compatible', name: 'Existing',
+    ak: encodeCredential(LOCAL_TOKEN, profile), baseURL: 'http://127.0.0.1:3498/v1/chat/completions', status: true,
+    config: { auth_type: 0 }, detail: { multimodal: false, model_hyper_params: { thinking_enable: 0 }, max_turn: 500 } };
+  const f = credentialSetup(t, { entries: [existing], profile });
+  await f.sync();
+  const managed = JSON.parse(fs.readFileSync(f.paths.state, 'utf8')).entries[models[0].id];
+  assert.equal(managed.created, false);
+  assert.equal(managed.before.ak, existing.ak);
+  // Simulate a lost build cache and a remote ak that no longer decrypts.
+  fs.rmSync(f.paths.verifiedBuilds, { force: true });
+  f.api.entries[0].ak = encodeCredential(LOCAL_TOKEN, { key: Buffer.alloc(32, 0x7a), aad: Buffer.from('other') });
+  const unverified = testProfile(overrides);
+  const result = await syncModels({ paths: f.paths, apiFactory: () => f.api, profileFactory: () => unverified });
+  assert.equal(result.state, 'synced');
+  assert.equal(result.trust, 'cryptographically_verified');
+  assert.equal(unverified.verified, true);
+  const cache = JSON.parse(fs.readFileSync(f.paths.verifiedBuilds, 'utf8'));
+  assert.equal(cache.builds['darwin:3.4.36'].legacy, null);
 });
 
 test('a verified harness-only profile writes models without needing an existing ak', async t => {
